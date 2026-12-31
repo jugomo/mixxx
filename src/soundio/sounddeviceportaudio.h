@@ -94,4 +94,7 @@ class SoundDevicePortAudio : public SoundDevice {
     std::mutex m_finishedMutex;
     std::condition_variable m_finishedCV;
     bool m_bFinished;
+    // True if the stream was opened without a process callback, using the
+    // PortAudio blocking read/write API ("Experimental (no delay)" mode).
+    bool m_bBlockingStream;
 };

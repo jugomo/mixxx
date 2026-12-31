@@ -107,7 +107,9 @@ SoundDevicePortAudio::SoundDevicePortAudio(UserSettingsPointer config,
           m_syncBuffers(2),
           m_invalidTimeInfoCount(0),
           m_lastCallbackEntrytoDacSecs(0),
-          m_callbackResult(paAbort) {
+          m_callbackResult(paAbort),
+          m_bFinished(false),
+          m_bBlockingStream(false) {
     // Setting parent class members:
     m_hostAPI = Pa_GetHostApiInfo(deviceInfo->hostApi)->name;
     m_sampleRate = mixxx::audio::SampleRate::fromDouble(deviceInfo->defaultSampleRate);
@@ -390,8 +392,16 @@ SoundDeviceStatus SoundDevicePortAudio::open(bool isClkRefDevice, int syncBuffer
 #endif
 
     // Set the finished callback. See makeStreamInactiveAndWait()
+    // A blocking stream has no process callback that could return paAbort.
+    // Also PortAudio replaces the user data of such a stream with its own
+    // internal data, which is then passed to the finished callback instead
+    // of this. Locking m_finishedMutex through that pointer deadlocks the
+    // CoreAudio IO thread and therefore Pa_StopStream().
+    m_bBlockingStream = pCallback == nullptr;
     m_bFinished = false;
-    Pa_SetStreamFinishedCallback(pStream, paFinishedCallback);
+    if (!m_bBlockingStream) {
+        Pa_SetStreamFinishedCallback(pStream, paFinishedCallback);
+    }
 
     // Tell the callback to return paContinue, once running.
     m_callbackResult.store(paContinue, std::memory_order_release);
@@ -494,6 +504,14 @@ SoundDeviceStatus SoundDevicePortAudio::close() {
         }
         if (err == 1) {
             qWarning() << "PortAudio: Stream already stopped";
+        } else if (m_bBlockingStream) {
+            // There is no process callback to return paAbort, so abort the
+            // stream directly without waiting for pending buffers.
+            err = Pa_AbortStream(pStream);
+            if (err != paNoError) {
+                qWarning() << "PortAudio: Error while attempting to abort stream:"
+                           << Pa_GetErrorText(err) << m_deviceId;
+            }
         } else {
             // Tell the process callback to return paAbort and wait for the
             // callback set with Pa_SetStreamFinishedCallback to be called.
